@@ -1,0 +1,150 @@
+local ContainerDetector = require("container/container_detector")
+
+local CONTAINER_SCALE = 0.6
+local DOUBLE_CLICK_INTERVAL = 0.35
+local DRAG_THRESHOLD = 3
+
+local ContainerUiDrag = {}
+local Config, AddClassPostConstruct = nil, nil
+
+local _ui_pos = {}
+
+local function GetContainerWidget(cw)
+    local rep = cw and cw.container and cw.container.replica and cw.container.replica.container
+    return rep ~= nil and rep.GetWidget ~= nil and rep:GetWidget() or nil
+end
+
+local function IsOtherDragActive(cw)
+    if TUNING ~= nil and TUNING.FUNCTIONAL_MEDAL_IS_OPEN == true then
+        if TUNING.MEDAL_CLIENT_DRAG_SWITCH ~= true then return false end
+        local setting = TUNING.MEDAL_CONTAINERDRAG_SETTING or 0
+        if setting <= 0 then return false end
+        if setting >= 2 then return true end
+        local widget = GetContainerWidget(cw)
+        return widget ~= nil and widget.dragtype ~= nil
+    end
+    local OPTS = rawget(_G, "CONFIGS_LEGION")
+    return OPTS ~= nil and OPTS.DRAGABLEUI == true
+end
+
+local function ClearDragState(self)
+    if self.followhandler ~= nil then
+        self.followhandler:Remove()
+        self.followhandler = nil
+    end
+    self.csp_drag = nil
+    self.csp_moved = nil
+end
+
+function ContainerUiDrag.Init(config, panel_manager, addclasspostconstruct)
+    Config, AddClassPostConstruct = config, addclasspostconstruct
+
+    AddClassPostConstruct("widgets/containerwidget", function(self)
+        local _Close = self.Close
+        self.Close = function(self, ...)
+            ClearDragState(self)
+            self.csp_last_tap, self.csp_base_pos, self.csp_uikey, self.csp_drag_enabled =
+                nil, nil, nil, nil
+            return _Close(self, ...)
+        end
+
+        local _Open = self.Open
+        self.Open = function(self, container, doer, ...)
+            _Open(self, container, doer, ...)
+            self.csp_drag_enabled = false
+            if not Config.enable_ui_drag or IsOtherDragActive(self) or ContainerDetector.Match(self.container) == nil then return end
+            self.csp_drag_enabled = true
+
+            local uikey = self.container.prefab
+            local widget = GetContainerWidget(self)
+            if widget ~= nil and widget.dragtype ~= nil then uikey = widget.dragtype end
+            self.csp_uikey = uikey
+
+            self.csp_base_pos = self:GetPosition()
+            local saved = _ui_pos[uikey]
+            if saved ~= nil then self:SetPosition(saved) end
+
+            self:csp_BindTarget(self.bgimage)
+            self:csp_BindTarget(self.bganim)
+        end
+
+        function self:csp_BindTarget(uitarget)
+            if not uitarget then return end
+            local tip = STRINGS.CSP.DRAG_TIP or "右键拖拽移动窗口，双击恢复默认位置"
+            local inst = self.inst
+            if inst ~= nil and inst.DoTaskInTime ~= nil then
+                inst:DoTaskInTime(0, function() if uitarget.SetTooltip ~= nil then uitarget:SetTooltip(tip) end end)
+            else
+                uitarget:SetTooltip(tip)
+            end
+            if uitarget.csp_drag_bound then return end
+            uitarget.csp_drag_bound = true
+            local old_OnControl = uitarget.OnControl
+            uitarget.OnControl = function(sel, control, down, ...)
+                local parent = sel:GetParent()
+                if control == CONTROL_SECONDARY and parent ~= nil and parent.csp_drag_enabled then
+                    if down then parent:csp_OnDragPress() else parent:csp_EndDrag() end
+                end
+                return old_OnControl and old_OnControl(sel, control, down, ...)
+            end
+        end
+
+        function self:csp_SetDragPos(x, y)
+            local d = self.csp_drag
+            if d == nil then return end
+            if not self.csp_moved and math.abs(x - d.mx) + math.abs(y - d.my) > DRAG_THRESHOLD then
+                self.csp_moved = true
+            end
+            local nx, ny = d.px + (x - d.mx) * d.k, d.py + (y - d.my) * d.k
+            self:SetPosition(nx, ny, d.pz)
+        end
+
+        function self:csp_StartDrag()
+            if self.followhandler ~= nil then return end
+            local mousepos = TheInput:GetScreenPosition()
+            local pos = self:GetPosition()
+            local scale = self:GetScale().x
+            self.csp_drag = {
+                mx = mousepos.x, my = mousepos.y,
+                px = pos.x, py = pos.y, pz = pos.z,
+                k = scale > 0 and (CONTAINER_SCALE / scale) or 1,
+            }
+            self.csp_moved = false
+            self.followhandler = TheInput:AddMoveHandler(function(x, y)
+                self:csp_SetDragPos(x, y)
+                if not Input:IsMouseDown(MOUSEBUTTON_RIGHT) then self:csp_EndDrag() end
+            end)
+        end
+
+        function self:csp_EndDrag()
+            if self.csp_drag == nil then return end
+            local dragged = self.csp_moved
+            ClearDragState(self)
+            self.csp_last_tap = (not dragged) and GetTime() or nil
+            if dragged then _ui_pos[self.csp_uikey] = self:GetPosition() end
+        end
+
+        function self:csp_ResetPos()
+            ClearDragState(self)
+            self.csp_last_tap = nil
+            _ui_pos[self.csp_uikey] = nil
+            local base = self.csp_base_pos
+            if base ~= nil then
+                self:SetPosition(base)
+            end
+            print(STRINGS.CSP.UI_POS_RESET or "已重置烹饪锅UI位置")
+        end
+
+        function self:csp_OnDragPress()
+            local last = self.csp_last_tap
+            if last ~= nil and GetTime() - last <= DOUBLE_CLICK_INTERVAL then
+                self:csp_ResetPos()
+                return
+            end
+            self.csp_last_tap = nil
+            self:csp_StartDrag()
+        end
+    end)
+end
+
+return ContainerUiDrag
