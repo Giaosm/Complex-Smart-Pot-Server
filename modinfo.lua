@@ -16,10 +16,12 @@ priority = 0
 description = isCh
     and [[双端模组：服务器/房主必须启用，所有客户端需安装本模组。模组设备兼容与调试信息由服务端统一配置，其余选项各客户端在「模组」界面自行配置；请勿与纯客户端版同时启用。
 1、记忆模式下，料理图标可以右击自动填充做饭
-2、开启“可做检测”后，点击料理名字后面的“圈”可以切换界面；里面的“烹饪”按钮可以左击/右击(普通模式下多锅联动)]]
+2、开启“可做检测”后，点击料理名字后面的“圈”可以切换界面；里面的“烹饪”按钮可以左击/右击(普通模式下多锅联动)
+3、客户端配置方法：依次点击 模组 > 服务器模组 > 复杂智能锅(Server)]]
     or [[Dual-side mod: enable it on the server/host and every client must install it. Device compatibility and debug logging are configured by the server; all other options are client-side. Do not enable together with the client-only version.
 1. In Memory mode, right-click a dish icon to auto-fill and cook
-2. With Craft Check on, click the circle after a dish name to switch the panel; the Cook button inside can be left/right-clicked (right-click links multiple pots in Normal mode)]]
+2. With Craft Check on, click the circle after a dish name to switch the panel; the Cook button inside can be left/right-clicked (right-click links multiple pots in Normal mode)
+3. Client config: click Mods > Server Mods > Complex Smart Pot (Server)]]
 
 local function Subtitle(label_cn, label_en, client_config)
     return {
