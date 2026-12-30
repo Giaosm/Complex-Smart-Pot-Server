@@ -1,5 +1,73 @@
 GLOBAL.setmetatable(env, { __index = function(t, k) return GLOBAL.rawget(GLOBAL, k) end })
 
+local FoodProfile = require("net/food_profile")
+
+AddPrefabPostInit("player_classified", function(inst)
+    inst.net_csp_foodprofile = GLOBAL.net_string(inst.GUID, "csp_foodprofile.", "csp_foodprofile_dirty")
+    if FoodProfile.CLIENT_SIDE then
+        inst:ListenForEvent("csp_foodprofile_dirty", function(inst)
+            local Popup = require("ui/recipe_popup")
+            Popup.OnFoodProfileChanged(inst)
+        end)
+    end
+end)
+
+if TheNet ~= nil and TheNet:GetIsServer() then
+    AddPlayerPostInit(function(player)
+        if not (TheWorld and TheWorld.ismastersim) then return end
+        local queued = false
+        local function push()
+            if player:IsValid() then
+                FoodProfile.Send(player)
+            end
+        end
+        local function push_soon()
+            if queued or not player:IsValid() then return end
+            queued = true
+            player:DoTaskInTime(0, function()
+                queued = false
+                push()
+            end)
+        end
+        player:ListenForEvent("oneat", push_soon)
+        player:ListenForEvent("equip", push_soon)
+        player:ListenForEvent("unequip", push_soon)
+        player:DoTaskInTime(0, push)
+        player:DoTaskInTime(1, push)
+    end)
+end
+
+AddComponentPostInit("foodmemory", function(self)
+    if not (TheWorld and TheWorld.ismastersim) then return end
+    local function wrap_expiry(rec, prefab)
+        if rec == nil or rec.task == nil then return end
+        local remaining = GLOBAL.GetTaskRemaining(rec.task)
+        if remaining == nil or remaining < 0 then
+            remaining = self.duration
+        end
+        rec.task:Cancel()
+        rec.task = self.inst:DoTaskInTime(remaining, function()
+            self.foods[prefab] = nil
+            if self.inst ~= nil and self.inst:IsValid() then
+                FoodProfile.Send(self.inst)
+            end
+        end)
+    end
+    local RememberFood = self.RememberFood
+    self.RememberFood = function(self, prefab, ...)
+        RememberFood(self, prefab, ...)
+        local base = self:GetBaseFood(prefab)
+        wrap_expiry(self.foods[base], base)
+    end
+    local OnLoad = self.OnLoad
+    self.OnLoad = function(self, data, ...)
+        OnLoad(self, data, ...)
+        for prefab, rec in pairs(self.foods) do
+            wrap_expiry(rec, prefab)
+        end
+    end
+end)
+
 if TheNet ~= nil and TheNet:IsDedicated() then
     return
 end

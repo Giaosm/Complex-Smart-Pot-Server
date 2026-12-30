@@ -6,6 +6,9 @@ local Text        = require("widgets/text")
 local ReqSection   = require("ui/recipe_popup_req_section")
 local CraftSection = require("ui/recipe_popup_craft_section")
 local Favorites    = require("data/favorites_store")
+local FoodProfile  = require("net/food_profile")
+
+local _active_popup = nil
 
 local POPUP_W = 200
 local POPUP_H = 260
@@ -236,23 +239,76 @@ local function _PrepareFoodProxy(data)
     return _food_proxy
 end
 
+local function _GetBaseFoodPrefab(prefab)
+    local spiced = _spiced_foods and _spiced_foods[prefab]
+    return spiced ~= nil and spiced.basename or prefab
+end
+
+local function _GetFoodContext(player)
+    local comps = player ~= nil and player.components
+    local eater = comps ~= nil and comps.eater or nil
+    if eater ~= nil then
+        return eater, comps.foodaffinity, comps.foodmemory
+    end
+    local p = FoodProfile.GetProfile(player)
+    if p == nil then return nil, nil, nil end
+    local fake_eater = {
+        preferseating = p.prefer or {},
+        preferred_tags = p.preferred,
+        strongstomach = p.strong == true,
+        eatsrawmeat = p.raw == true,
+        healthabsorption = p.absorb and p.absorb[1] or 1,
+        hungerabsorption = p.absorb and p.absorb[2] or 1,
+        sanityabsorption = p.absorb and p.absorb[3] or 1,
+    }
+    local fake_affinity = {
+        prefab_affinities = p.prefab_aff or {},
+        foodtype_affinities = p.foodtype_aff or {},
+        tag_affinities = p.tag_aff or {},
+        GetFoodBasePrefab = function(_, food)
+            return _GetBaseFoodPrefab(food.prefab)
+        end,
+    }
+    local fake_memory = {
+        GetFoodMultiplier = function(_, prefab)
+            local count = p.memory_counts and p.memory_counts[_GetBaseFoodPrefab(prefab)] or 0
+            local mults = p.memory_mults
+            if count > 0 and mults ~= nil and #mults > 0 then
+                return mults[math.min(#mults, count)] or 1
+            end
+            return 1
+        end,
+    }
+    return fake_eater, fake_affinity, fake_memory
+end
+
 local function _CanPlayerEat(data, player)
-    if player == nil or player.components == nil then return true end
-    local eater = player.components.eater
-    if eater == nil or eater.PrefersToEat == nil then return true end
-    if data.prefab == nil then return true end
-    return eater:PrefersToEat(_PrepareFoodProxy(data)) == true
+    if player == nil then return true end
+    local eater = _GetFoodContext(player)
+    if eater == nil or data.prefab == nil then return true end
+    local food = _PrepareFoodProxy(data)
+    if eater.PrefersToEat ~= nil then
+        return eater:PrefersToEat(food) == true
+    end
+    if data.prefab == "winter_food4" and player:HasTag("player") then
+        return false
+    end
+    if eater.preferred_tags ~= nil and #eater.preferred_tags > 0
+        and not food:HasAnyTag(eater.preferred_tags) then
+        return false
+    end
+    return food:HasAnyTag(eater.preferseating) == true
 end
 
 local function _DishStatsForPlayer(data, player)
     local health, hunger, sanity = data.health or 0, data.hunger or 0, data.sanity or 0
-    if player == nil or player.components == nil then
+    if player == nil then
         return health, hunger, sanity
     end
-    local comps = player.components
-    local eater = comps.eater
-    local affinity = comps.foodaffinity
-    local memory = comps.foodmemory
+    local eater, affinity, memory = _GetFoodContext(player)
+    if eater == nil then
+        return health, hunger, sanity
+    end
     local rd = data.recipe_def
     local prefab = data.prefab
     local tags = rd ~= nil and rd.tags or nil
@@ -285,12 +341,12 @@ local function _DishStatsForPlayer(data, player)
     end
 
     local do_food_effects = true
-    if eater ~= nil then
-        if (eater.strongstomach and _HasTag(tags, "monstermeat"))
-            or (eater.eatsrawmeat and _HasTag(tags, "rawmeat"))
-            or prefab_aff ~= nil or base_aff ~= nil then
-            do_food_effects = false
-        end
+    local strongstomach = eater.strongstomach == true or player:HasTag("strongstomach")
+    local eatsrawmeat = eater.eatsrawmeat == true or player:HasTag("eatsrawmeat")
+    if (strongstomach and _HasTag(tags, "monstermeat"))
+        or (eatsrawmeat and _HasTag(tags, "rawmeat"))
+        or prefab_aff ~= nil or base_aff ~= nil then
+        do_food_effects = false
     end
 
     local base_mult = 1
@@ -321,10 +377,13 @@ function RecipePopup:ShowForRecipe(data, S, T)
         self.name_icon:Hide()
         self.fav_star:Hide()
         self:Hide()
+        if _active_popup == self then _active_popup = nil end
         return
     end
 
     self._current_recipe_data = data
+    self._S, self._T = S, T
+    _active_popup = self
 
     self.name_text:SetString(data.name)
     local name_w = self.name_text:GetRegionSize()
@@ -340,9 +399,16 @@ function RecipePopup:ShowForRecipe(data, S, T)
     self:_RefreshFavoriteStar(Favorites.IsFavorite(data.prefab))
     self.fav_star:Show()
 
+    local player = self._player_inst
+    local has_context = player ~= nil
+        and ((player.components ~= nil and player.components.eater ~= nil)
+            or FoodProfile.GetProfile(player) ~= nil)
     local stats
-    if _CanPlayerEat(data, self._player_inst) then
-        local h, f, s = _DishStatsForPlayer(data, self._player_inst)
+    if not has_context then
+        stats = ""
+        self.stats_text:SetColour(0.85, 0.85, 0.85, 1)
+    elseif _CanPlayerEat(data, player) then
+        local h, f, s = _DishStatsForPlayer(data, player)
         stats = string.format(STRINGS.CSP.POPUP_STATS_FMT,
             _round1(h), _round1(f), _round1(s))
         self.stats_text:SetColour(0.85, 0.85, 0.85, 1)
@@ -429,8 +495,16 @@ function RecipePopup:ShowForRecipe(data, S, T)
     end
 end
 
+function RecipePopup.OnFoodProfileChanged(classified)
+    if _active_popup == nil or _active_popup._current_recipe_data == nil then return end
+    local player = _active_popup._player_inst
+    if player == nil or player.player_classified ~= classified then return end
+    _active_popup:ShowForRecipe(_active_popup._current_recipe_data, _active_popup._S, _active_popup._T)
+end
+
 function RecipePopup:OnHide()
     self:_StopMarquee()
+    if _active_popup == self then _active_popup = nil end
 end
 
 function RecipePopup:_StopMarquee()
